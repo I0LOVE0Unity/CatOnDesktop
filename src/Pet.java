@@ -8,6 +8,7 @@ import java.util.Random;
 public class Pet {
 
     private static boolean dragging = false; // держишь ли ты окно мышкой
+    private static boolean carried = false;  // щенка уже потащили (а не просто кликнули)
     private static Integer targetX;          // куда идёт по горизонтали (null = стоит)
     private static int fallSpeed = 0;        // скорость по вертикали (минус = летит вверх)
     private static double jumpSpeedX = 0;    // скорость вбок во время прыжка
@@ -16,8 +17,21 @@ public class Pet {
     private static List<Rectangle> windows = new ArrayList<>(); // чужие окна
 
     private static final int GRAVITY = 1;    // насколько быстро разгоняется падение
-    private static final int WALK_SPEED = 2; // скорость ходьбы
-    private static final CatAnimation cat = new CatAnimation();
+    private static final int WALK_SPEED = 1; // скорость ходьбы
+    private static final int RUN_SPEED = 4;  // скорость бега
+    private static boolean running = false;  // эту прогулку он бежит
+    private static int speed = 0;            // на сколько пикселей сдвинуться в этот тик
+    private static int pace = 0;             // темп: растёт и падает плавно
+    private static boolean halfStep = false; // шагом сдвигается через раз
+    private static int speedTicks = 0;
+    private static final DogAnimation dog = new DogAnimation();
+    private static final Item bowl = Item.bowl();
+    private static final Item ball = Item.ball();
+    private static final Item[] items = {bowl, ball};
+    private static Pin pin;                  // привязка к окну
+    private static SideMenu menu;
+    private static JButton pinButton;
+    private static Brain brain;              // желания поиграть и поспать
 
     public static void main(String[] args) {
         SwingUtilities.invokeLater(Pet::createWindow);
@@ -30,16 +44,17 @@ public class Pet {
         frame.setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
         frame.setAlwaysOnTop(true);                  // поверх других окон
 
-        JLabel label = new JLabel(cat.next(false, false, 0));
+        JLabel label = new JLabel(dog.next(false, false, false, 0, 0));
         frame.setContentPane(label);
 
         // Перетаскивание мышкой и закрытие двойным кликом
         MouseAdapter mouse = new MouseAdapter() {
-            private Point start;
-
             @Override
             public void mousePressed(MouseEvent e) {
-                start = e.getPoint();
+                if (!SwingUtilities.isLeftMouseButton(e)) {
+                    return;
+                }
+                brain.stop();
                 dragging = true;   // пока держим, гравитация не действует
                 targetX = null;    // прогулку отменяем
                 fallSpeed = 0;
@@ -50,21 +65,48 @@ public class Pet {
             }
 
             @Override
+            public void mouseEntered(MouseEvent e) {
+                brain.hover(); // разбудили
+            }
+
+            @Override
             public void mouseReleased(MouseEvent e) {
                 dragging = false;
+                carried = false;
+                // Перетащили привязанного: переезжает на окно под ним или открепляется
+                if (pin.isPinned() && SwingUtilities.isLeftMouseButton(e)) {
+                    pin.pin();
+                    updatePinButton();
+                }
             }
 
             @Override
             public void mouseDragged(MouseEvent e) {
-                frame.setLocation(e.getXOnScreen() - start.x, e.getYOnScreen() - start.y);
+                if (!dragging) {
+                    return; // тащат не левой кнопкой
+                }
+                if (dog.isBusy()) {
+                    interrupt(frame); // предмет остаётся на месте
+                }
+                carried = true;
+                // Щенок висит на курсоре: ставим окно так, чтобы пасть была у стрелки
+                int mouth = dog.isFacingRight() ? frame.getWidth() - DogAnimation.MOUTH_X : DogAnimation.MOUTH_X;
+                frame.setLocation(e.getXOnScreen() - mouth, e.getYOnScreen() - DogAnimation.MOUTH_Y);
             }
         };
+        pin = new Pin(frame);
+        brain = new Brain(frame, dog);
         label.addMouseListener(mouse);
         label.addMouseMotionListener(mouse);
 
         frame.pack();                       // размер окна = размер картинки
         frame.setLocationRelativeTo(null);  // по центру экрана
         frame.setVisible(true);
+        menu = new SideMenu();
+        menu.add("Выдать миску", () -> give(bowl, frame));
+        menu.add("Выдать мяч", () -> give(ball, frame));
+        pinButton = menu.add("Закрепить на окне", Pet::togglePin);
+        menu.show();
         startWandering(frame, label);
     }
 
@@ -76,27 +118,184 @@ public class Pet {
 
         // Раз в 2 секунды решает: прогуляться, прыгнуть на окно или постоять
         new Timer(2000, e -> {
-            if (dragging || inAir || targetX != null) {
+            if (dragging || inAir || targetX != null || dog.isBusy() || dog.isReacting() || brain.isActive()) {
                 return;
             }
             int dice = random.nextInt(100);
             if (dice < 30) {
                 Rectangle screen = getWorkArea();
                 targetX = screen.x + random.nextInt(Math.max(1, screen.width - frame.getWidth()));
-            } else if (dice < 50) {
+                running = random.nextInt(100) < 35; // примерно каждая третья прогулка бегом
+            } else if (dice < 50 && !pin.isPinned()) {
                 jumpToRandomWindow(frame, random);
+            } else if (dice >= 90) {
+                dog.react("bark", 2000); // иногда просто лает
             }
         }).start();
 
         // Примерно 60 раз в секунду двигает питомца
         new Timer(16, e -> {
-            if (!dragging) {
-                move(frame);
+            brain.update(dragging, inAir);
+            if (brain.isActive()) {
+                targetX = null;
             }
-            // Куда движемся по горизонтали: от этого зависит, в какую сторону смотрит котик
+            updateSpeed(frame);
+            int before = frame.getX();
+            if (!dragging && !brain.holdsDog()) {
+                if (!brain.isHunting() && pin.follow(targetX, speed, getWorkArea())) {
+                    // Сидит на окне: гравитация не нужна
+                    inAir = false;
+                    fallSpeed = 0;
+                    jumpSpeedX = 0;
+                    if (targetX != null && Math.abs(targetX - frame.getX()) <= speed
+                            || pin.isAttached() && speed > 0 && frame.getX() == before) {
+                        targetX = null; // дошёл или упёрся в край окна
+                    }
+                } else {
+                    move(frame);
+                }
+            }
+            if (!pin.isPinned()) {
+                updatePinButton(); // окно могли закрыть
+            }
+            updateItems(frame);
+            // Куда движемся по горизонтали: от этого зависит, в какую сторону смотрит щенок
             double moveX = inAir ? jumpSpeedX : targetX != null ? targetX - frame.getX() : 0;
-            label.setIcon(cat.next(inAir || dragging, targetX != null, moveX));
+            dog.swing(carried, frame.getX(), frame.getY());
+            label.setIcon(dog.next(carried, inAir, targetX != null, moveX, speed));
         }).start();
+    }
+
+    // Плавный разгон и торможение перед целью
+    private static void updateSpeed(JFrame frame) {
+        if (targetX == null) {
+            speed = 0;
+            pace = 0;
+            speedTicks = 0;
+            return;
+        }
+        int top = running ? RUN_SPEED : WALK_SPEED;
+        if (Math.abs(targetX - frame.getX()) < 40) {
+            top = WALK_SPEED; // подбегая, переходит на шаг
+        }
+        if (pace == 0 || pace > top && speedTicks >= 8) {
+            pace = pace == 0 ? 1 : pace - 1;
+            speedTicks = 0;
+        } else if (pace < top && speedTicks >= 12) {
+            pace++;
+            speedTicks = 0;
+        }
+        speedTicks++;
+        halfStep = !halfStep;
+        speed = pace > 1 ? pace : halfStep ? 1 : 0;
+    }
+
+    private static void togglePin() {
+        if (pin.isPinned()) {
+            pin.unpin();
+        } else if (!pin.pin()) {
+            menu.rename(pinButton, "Поставь щенка на окно");
+            Timer back = new Timer(2000, e -> menu.rename(pinButton, "Закрепить на окне"));
+            back.setRepeats(false);
+            back.start();
+            return;
+        }
+        updatePinButton();
+    }
+
+    private static void updatePinButton() {
+        String text = pin.isPinned() ? "Открепить" : "Закрепить на окне";
+        // Подсказку «Поставь щенка на окно» не затираем: её уберёт свой таймер
+        boolean hint = pinButton.getText().startsWith("Поставь") && !pin.isPinned();
+        if (!pinButton.getText().equals(text) && !hint) {
+            menu.rename(pinButton, text);
+        }
+    }
+
+    // Кнопка меню: кладёт предмет сбоку от щенка
+    private static void give(Item item, JFrame frame) {
+        if (dog.item() == item) {
+            return; // щенок уже занят этим предметом
+        }
+        if (item == ball) {
+            brain.calm(); // мяч успокаивает
+        } else {
+            brain.stop();
+        }
+        Rectangle screen = getWorkArea();
+        int x = frame.getX() - item.width - 60;
+        if (x < screen.x) {
+            x = frame.getX() + frame.getWidth() + 60;
+        }
+        item.show(x, frame.getY() + frame.getHeight() - item.height);
+    }
+
+    // Щенка оторвали: предмет снова появляется там, где был нарисован
+    private static void interrupt(JFrame frame) {
+        Item item = dog.item();
+        dog.stop();
+        item.show(frame.getX() + offset(frame, item, dog.isFacingRight()),
+                frame.getY() + frame.getHeight() - item.height);
+    }
+
+    // Где внутри окна щенка нарисован предмет
+    private static int offset(JFrame frame, Item item, boolean faceRight) {
+        return faceRight ? frame.getWidth() - item.xInFrame - item.width : item.xInFrame;
+    }
+
+    private static void updateItems(JFrame frame) {
+        if (dog.isBusy() && inAir) {
+            interrupt(frame); // например, закрыли окно под щенком
+        }
+        for (Item item : items) {
+            if (!item.isVisible() || item.isDragging()) {
+                continue;
+            }
+            Rectangle b = item.getBounds();
+            // Высота щенка, а не предмета: ложится только туда, где щенок поместится
+            item.fall(findGround(b.x + b.width / 2, b.y + b.height, frame.getHeight()), GRAVITY);
+
+            if (!dog.isBusy() && !dragging && !inAir && !brain.holdsDog() && item.getBounds().intersects(frame.getBounds())) {
+                connect(frame, item);
+            }
+        }
+    }
+
+    // Предмет коснулся щенка: прячем его окно, дальше он нарисован в кадрах
+    private static void connect(JFrame frame, Item item) {
+        Rectangle b = item.getBounds();
+        int bottom = b.y + b.height;
+        boolean faceRight = b.x + b.width / 2 > frame.getX() + frame.getWidth() / 2;
+
+        if (pin.isAttached()) {
+            // Привязанный щенок не сходит с места, предмет сам прыгает к нему
+            brain.stop();
+            item.hide();
+            dog.start(item, faceRight);
+            return;
+        }
+
+        // Подвигаем щенка так, чтобы нарисованный предмет совпал с настоящим
+        int x = b.x - offset(frame, item, faceRight);
+        if (!canStand(frame, x, bottom)) {
+            faceRight = !faceRight; // с этой стороны край: заходим с другой
+            x = b.x - offset(frame, item, faceRight);
+            if (!canStand(frame, x, bottom)) {
+                return;
+            }
+        }
+
+        targetX = null;
+        frame.setLocation(x, bottom - frame.getHeight());
+        item.hide();
+        brain.stop();
+        dog.start(item, faceRight);
+    }
+
+    private static boolean canStand(JFrame frame, int x, int bottom) {
+        Rectangle screen = getWorkArea();
+        return x >= screen.x && x + frame.getWidth() <= screen.x + screen.width
+                && findGround(x + frame.getWidth() / 2, bottom, frame.getHeight()) == bottom;
     }
 
     private static void move(JFrame frame) {
@@ -130,11 +329,11 @@ public class Pet {
             inAir = false;
 
             if (targetX != null) {
-                if (Math.abs(targetX - x) <= WALK_SPEED) {
+                if (Math.abs(targetX - x) <= speed) {
                     x = targetX;
                     targetX = null;
                 } else {
-                    x += targetX > x ? WALK_SPEED : -WALK_SPEED;
+                    x += targetX > x ? speed : -speed;
                 }
             }
         }
