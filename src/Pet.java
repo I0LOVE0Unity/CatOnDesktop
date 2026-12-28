@@ -38,7 +38,12 @@ public class Pet {
     private static int dropFrom = 0;         // спрыгивает: опоры выше этой линии не считаются
 
     public static void main(String[] args) {
+        if (!SingleInstance.acquire()) {
+            SwingUtilities.invokeLater(() -> LanaDialog.show("Лана уже запущена!", null));
+            return;
+        }
         SwingUtilities.invokeLater(Pet::createWindow);
+        Updater.checkInBackground();
     }
 
     private static void createWindow() {
