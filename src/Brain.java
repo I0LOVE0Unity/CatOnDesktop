@@ -103,9 +103,6 @@ public class Brain {
         double seconds = Math.min(1, (now - last) / 1000.0);
         last = now;
 
-        if (dog.isBusy() && dog.item().animation.equals("play")) {
-            wantPlay = 0;
-        }
         if (state == State.SLEEP) {
             wantSleep -= seconds * 100 / NAP_SECONDS;
             if (wantSleep <= 0 || inAir || dragging) {

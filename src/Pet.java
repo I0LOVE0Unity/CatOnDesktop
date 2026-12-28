@@ -32,6 +32,8 @@ public class Pet {
     private static SideMenu menu;
     private static JButton pinButton;
     private static Brain brain;              // желания поиграть и поспать
+    private static Fetch fetch;              // игра в мяч
+    private static int dropFrom = 0;         // спрыгивает: опоры выше этой линии не считаются
 
     public static void main(String[] args) {
         SwingUtilities.invokeLater(Pet::createWindow);
@@ -55,6 +57,8 @@ public class Pet {
                     return;
                 }
                 brain.stop();
+                fetch.interrupt();
+                dropFrom = 0;
                 dragging = true;   // пока держим, гравитация не действует
                 targetX = null;    // прогулку отменяем
                 fallSpeed = 0;
@@ -96,6 +100,7 @@ public class Pet {
         };
         pin = new Pin(frame);
         brain = new Brain(frame, dog);
+        fetch = new Fetch(frame, dog, ball);
         label.addMouseListener(mouse);
         label.addMouseMotionListener(mouse);
 
@@ -118,7 +123,7 @@ public class Pet {
 
         // Раз в 2 секунды решает: прогуляться, прыгнуть на окно или постоять
         new Timer(2000, e -> {
-            if (dragging || inAir || targetX != null || dog.isBusy() || dog.isReacting() || brain.isActive()) {
+            if (dragging || inAir || targetX != null || dog.isBusy() || dog.isReacting() || brain.isActive() || fetch.isBusy()) {
                 return;
             }
             int dice = random.nextInt(100);
@@ -135,9 +140,20 @@ public class Pet {
 
         // Примерно 60 раз в секунду двигает питомца
         new Timer(16, e -> {
-            brain.update(dragging, inAir);
-            if (brain.isActive()) {
-                targetX = null;
+            boolean wasBusy = fetch.isBusy();
+            if (!dragging) {
+                fetch.update(inAir, getWorkArea());
+            }
+            if (fetch.isBusy()) {
+                playBall(frame);
+            } else {
+                if (wasBusy) {
+                    targetX = null; // мяч отдан: дальше бежать незачем
+                }
+                brain.update(dragging, inAir);
+                if (brain.isActive()) {
+                    targetX = null;
+                }
             }
             updateSpeed(frame);
             int before = frame.getX();
@@ -164,6 +180,25 @@ public class Pet {
             dog.swing(carried, frame.getX(), frame.getY());
             label.setIcon(dog.next(carried, inAir, targetX != null, moveX, speed));
         }).start();
+    }
+
+    // Выполняет то, что нужно для игры в мяч
+    private static void playBall(JFrame frame) {
+        brain.calm(); // не охотится и не спит
+        if (dog.isBusy()) {
+            interrupt(frame); // бросает еду, миска остаётся
+        }
+        if (pin.isPinned()) {
+            pin.unpin();      // за мячом надо уходить с окна
+        }
+        targetX = fetch.walkTo;
+        running = true;
+        if (fetch.jumpTo != null) {
+            jump(frame, fetch.jumpTo);
+        }
+        if (fetch.hopDown && !inAir) {
+            dropFrom = frame.getY() + frame.getHeight() + 1;
+        }
     }
 
     // Плавный разгон и торможение перед целью
@@ -214,7 +249,7 @@ public class Pet {
 
     // Кнопка меню: кладёт предмет сбоку от щенка
     private static void give(Item item, JFrame frame) {
-        if (dog.item() == item) {
+        if (dog.item() == item || item == ball && fetch.isCarrying()) {
             return; // щенок уже занят этим предметом
         }
         if (item == ball) {
@@ -228,6 +263,9 @@ public class Pet {
             x = frame.getX() + frame.getWidth() + 60;
         }
         item.show(x, frame.getY() + frame.getHeight() - item.height);
+        if (item == ball) {
+            fetch.begin();
+        }
     }
 
     // Щенка оторвали: предмет снова появляется там, где был нарисован
@@ -251,11 +289,18 @@ public class Pet {
             if (!item.isVisible() || item.isDragging()) {
                 continue;
             }
+            // Мяч прыгает, и щенок берёт его сам (см. Fetch)
+            if (item == ball) {
+                int dogHeight = frame.getHeight();
+                ball.bounce((centerX, bottom) -> findGround(centerX, bottom, dogHeight), GRAVITY, getWorkArea());
+                continue;
+            }
             Rectangle b = item.getBounds();
             // Высота щенка, а не предмета: ложится только туда, где щенок поместится
             item.fall(findGround(b.x + b.width / 2, b.y + b.height, frame.getHeight()), GRAVITY);
 
-            if (!dog.isBusy() && !dragging && !inAir && !brain.holdsDog() && item.getBounds().intersects(frame.getBounds())) {
+            if (!dog.isBusy() && !dragging && !inAir && !brain.holdsDog() && !fetch.isBusy()
+                    && item.getBounds().intersects(frame.getBounds())) {
                 connect(frame, item);
             }
         }
@@ -305,7 +350,7 @@ public class Pet {
         int feet = y + frame.getHeight(); // нижний край питомца
 
         // Опора под ногами
-        int ground = findGround(x + frame.getWidth() / 2, feet, frame.getHeight());
+        int ground = findGround(x + frame.getWidth() / 2, Math.max(feet, dropFrom), frame.getHeight());
 
         if (fallSpeed < 0 || feet < ground) {
             // В воздухе
@@ -327,6 +372,9 @@ public class Pet {
             fallSpeed = 0;
             jumpSpeedX = 0;
             inAir = false;
+            if (feet >= dropFrom) {
+                dropFrom = 0; // спрыгнул и приземлился
+            }
 
             if (targetX != null) {
                 if (Math.abs(targetX - x) <= speed) {
@@ -380,11 +428,13 @@ public class Pet {
                 spots.add(new Point(center - frame.getWidth() / 2, w.y - frame.getHeight()));
             }
         }
-        if (spots.isEmpty()) {
-            return;
+        if (!spots.isEmpty()) {
+            jump(frame, spots.get(random.nextInt(spots.size())));
         }
+    }
 
-        Point spot = spots.get(random.nextInt(spots.size()));
+    // Прыжок по дуге в точку spot (левый верхний угол окна щенка)
+    private static void jump(JFrame frame, Point spot) {
         // Верхняя точка прыжка на 60 пикселей выше старта и цели
         int peak = Math.min(frame.getY(), spot.y) - 60;
         int up = (int) Math.ceil(Math.sqrt(2.0 * GRAVITY * (frame.getY() - peak)));

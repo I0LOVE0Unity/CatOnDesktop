@@ -9,6 +9,10 @@ public class DogAnimation {
     public static final int MOUTH_X = 62;
     public static final int MOUTH_Y = 41;
 
+    // Где пасть, когда щенок смотрит вправо и несёт мяч
+    public static final int BALL_MOUTH_X = 107;
+    public static final int BALL_MOUTH_Y = 89;
+
     // [0] = смотрит влево, [1] = вправо (как на рисунке)
     private final ImageIcon[][] stand = load("stand", 8);
     private final ImageIcon[][] walk = load("walk", 8);
@@ -24,7 +28,14 @@ public class DogAnimation {
     private final ImageIcon[][] eat = loadEat();
     private final HangSwing swing = new HangSwing();        // висит на курсоре: считается физикой
     private boolean hanging = false;
-    private final ImageIcon[][] play = loadPlay();
+
+    // Те же кадры, но с мячом в зубах
+    private final ImageIcon[][] standBall = withBall("stand", 89, 89, 89, 89, 89, 89, 89, 89);
+    private final ImageIcon[][] walkBall = withBall("walk", 89, 90, 90, 89, 89, 89, 90, 89);
+    private final ImageIcon[][] runBall = withBall("run", 89, 89, 89, 89, 89, 89, 89, 89);
+    private final ImageIcon[][] jumpBall = withBall("jump", 88, 83, 84, 84, 86);
+    public boolean carrying = false; // мяч в зубах
+    public boolean watching = false; // сидит и следит за мячом
 
     public String pose = null; // "hunt", "chase", "swat", "grab", "sleep", "surprise"
     private Item item = null;  // чем щенок занят: миска, мяч или ничем
@@ -125,13 +136,18 @@ public class DogAnimation {
             wanted = jump;
         } else if (walking) {
             wanted = step >= 3 ? run : walk;
+        } else if (watching) {
+            wanted = sit;
         } else if (item != null) {
-            wanted = item.animation.equals("eat") ? eat : play;
+            wanted = eat;
         } else if (mood != null) {
             wanted = mood.equals("joy") ? joy : mood.equals("sad") ? sad : bark;
         } else {
             // Сначала стоит, через 4 секунды садится
             wanted = current == sit || current == stand && ticks > 240 ? sit : stand;
+        }
+        if (carrying) {
+            wanted = inAir ? jumpBall : walking ? (step >= 3 ? runBall : walkBall) : standBall;
         }
         if (wanted != current) {
             current = wanted;
@@ -141,25 +157,26 @@ public class DogAnimation {
         if (moveX < 0) direction = 0;
         if (moveX > 0) direction = 1;
 
-        int speed = current == run || current == jump ? 5
+        int speed = current == run || current == jump || current == runBall || current == jumpBall ? 5
                
                 : current == sleep ? 25
-                : current == stand || current == sit ? 14
+                : current == stand || current == sit || current == standBall ? 14
                 : current == eat ? 7
                 : 9;
         ImageIcon[][] shown = current;
         int frame = ticks / speed;
         ticks++;
-        if (walking && (current == walk || current == run)) {
+        boolean walks = current == walk || current == walkBall;
+        if (walking && (walks || current == run || current == runBall)) {
             // Шаги зависят от пройденного пути, поэтому лапы меньше скользят
             stride += step;
-            frame = stride / (current == walk ? 3 : 9);
+            frame = stride / (walks ? 3 : 9);
         }
         if (current == sleep && ticks < 100) {
             shown = lie; // перед сном ложится
             frame = ticks / 17;
         }
-        if (shown == jump || shown == lie) {
+        if (shown == jump || shown == jumpBall || shown == lie) {
             frame = Math.min(frame, shown[0].length - 1); // доиграл и замер
         } else {
             frame = frame % shown[0].length;              // по кругу
@@ -186,14 +203,15 @@ public class DogAnimation {
         return icons(frames, false);
     }
 
-    // Радостный щенок и подпрыгивающий мяч
-    private static ImageIcon[][] loadPlay() {
+    // Щенок с мячом в зубах. mouthY = высота пасти в каждом кадре
+    private static ImageIcon[][] withBall(String name, int... mouthY) {
         BufferedImage ball = read("ball");
-        int[] height = {0, 10, 18, 22, 18, 10, 0, 0};
-        BufferedImage[] frames = new BufferedImage[height.length];
+        BufferedImage[] frames = new BufferedImage[mouthY.length];
         for (int i = 0; i < frames.length; i++) {
-            frames[i] = pad(read("joy_" + i));
-            put(frames[i], ball, Item.BALL_X, height[i]);
+            frames[i] = pad(read(name + "_" + i));
+            Graphics2D g = frames[i].createGraphics();
+            g.drawImage(ball, BALL_MOUTH_X - ball.getWidth() / 2, mouthY[i] - ball.getHeight() / 2, null);
+            g.dispose();
         }
         return icons(frames, false);
     }
