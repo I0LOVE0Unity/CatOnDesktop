@@ -45,6 +45,11 @@ public class Brain {
         }
     }
 
+    // Насколько хочется играть: 0..100
+    public double wantPlay() {
+        return wantPlay;
+    }
+
     public boolean isActive() {
         return state != State.NONE;
     }

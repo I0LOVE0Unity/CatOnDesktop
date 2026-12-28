@@ -14,6 +14,7 @@ public class Fetch {
     private State state = State.NONE;
     private long since;    // когда взял мяч
     private long nextJump; // чтобы не прыгал без передышки
+    private boolean paused; // щенок ест: мяч подождёт
 
     // Что щенку сделать в этот тик
     public Integer walkTo;   // куда бежать (null = стоять)
@@ -28,7 +29,7 @@ public class Fetch {
 
     // Пока true, щенок занят мячом и ничем другим
     public boolean isBusy() {
-        return state == State.CHASE || state == State.CARRY || state == State.WATCH;
+        return !paused && (state == State.CHASE || state == State.CARRY || state == State.WATCH);
     }
 
     public boolean isCarrying() {
@@ -42,6 +43,9 @@ public class Fetch {
 
     // Щенка потащили мышкой: мяч выпадает и ждёт, пока его возьмут снова
     public void interrupt() {
+        if (paused) {
+            return; // просто клик по щенку во время еды
+        }
         if (state == State.CARRY) {
             release();
         } else if (state == State.CHASE) {
@@ -49,10 +53,23 @@ public class Fetch {
         }
     }
 
+    // Щенка оторвали от миски: ждущий мяч больше не активен
+    public void cancelWaiting() {
+        if (paused && state != State.NONE) {
+            state = State.DROPPED;
+        }
+    }
+
     public void update(boolean inAir, Rectangle screen) {
+        paused = dog.isBusy() || dog.isHappy();
         walkTo = null;
         jumpTo = null;
         hopDown = false;
+
+        // Мяч убрали двойным кликом: играть больше не во что
+        if (!ball.isVisible() && state != State.CARRY) {
+            state = State.NONE;
+        }
 
         // Мяч в руке у пользователя: сидим и следим за ним
         if (ball.isVisible() && ball.isDragging()) {
@@ -60,8 +77,11 @@ public class Fetch {
         } else if (state == State.WATCH) {
             state = State.CHASE; // бросили
         }
-        dog.watching = state == State.WATCH;
+        dog.watching = state == State.WATCH && !paused;
         dog.carrying = state == State.CARRY;
+        if (paused) {
+            return; // сначала доест и порадуется
+        }
 
         if (state == State.WATCH) {
             Rectangle b = ball.getBounds();

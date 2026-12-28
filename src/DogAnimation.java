@@ -75,6 +75,11 @@ public class DogAnimation {
         return mood != null;
     }
 
+    // Поела и радуется, высунув язык
+    public boolean isHappy() {
+        return "joy".equals(mood);
+    }
+
     public Item item() {
         return item;
     }

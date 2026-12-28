@@ -53,6 +53,10 @@ public class Item {
 
             @Override
             public void mousePressed(MouseEvent e) {
+                if (e.getClickCount() == 2 && SwingUtilities.isLeftMouseButton(e)) {
+                    hide(); // двойной клик убирает предмет
+                    return;
+                }
                 start = e.getPoint();
                 dragging = true;
                 fallSpeed = 0;
@@ -94,6 +98,7 @@ public class Item {
     }
 
     public void hide() {
+        dragging = false;
         frame.setVisible(false);
     }
 

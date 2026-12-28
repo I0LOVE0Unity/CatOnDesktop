@@ -32,6 +32,8 @@ public class Pet {
     private static SideMenu menu;
     private static JButton pinButton;
     private static Brain brain;              // желания поиграть и поспать
+    private static final Hunger hunger = new Hunger();
+    private static StatusWindow status;      // окошко «Состояние Ланы»
     private static Fetch fetch;              // игра в мяч
     private static int dropFrom = 0;         // спрыгивает: опоры выше этой линии не считаются
 
@@ -64,7 +66,11 @@ public class Pet {
                 fallSpeed = 0;
                 jumpSpeedX = 0;
                 if (e.getClickCount() == 2) {
-                    System.exit(0);
+                    if (dog.isBusy() && onItem(frame, e.getPoint())) {
+                        dog.stop();     // двойной клик по миске во время еды убирает её
+                    } else {
+                        System.exit(0); // двойной клик по Лане закрывает программу
+                    }
                 }
             }
 
@@ -91,6 +97,7 @@ public class Pet {
                 }
                 if (dog.isBusy()) {
                     interrupt(frame); // предмет остаётся на месте
+                    fetch.cancelWaiting();
                 }
                 carried = true;
                 // Щенок висит на курсоре: ставим окно так, чтобы пасть была у стрелки
@@ -111,6 +118,8 @@ public class Pet {
         menu.add("Выдать миску", () -> give(bowl, frame));
         menu.add("Выдать мяч", () -> give(ball, frame));
         pinButton = menu.add("Закрепить на окне", Pet::togglePin);
+        status = new StatusWindow();
+        menu.add("Состояние Ланы", status::toggle);
         menu.show();
         startWandering(frame, label);
     }
@@ -175,6 +184,8 @@ public class Pet {
                 updatePinButton(); // окно могли закрыть
             }
             updateItems(frame);
+            hunger.update(dog.item() == bowl);
+            status.update(brain.wantPlay(), hunger.value());
             // Куда движемся по горизонтали: от этого зависит, в какую сторону смотрит щенок
             double moveX = inAir ? jumpSpeedX : targetX != null ? targetX - frame.getX() : 0;
             dog.swing(carried, frame.getX(), frame.getY());
@@ -185,9 +196,6 @@ public class Pet {
     // Выполняет то, что нужно для игры в мяч
     private static void playBall(JFrame frame) {
         brain.calm(); // не охотится и не спит
-        if (dog.isBusy()) {
-            interrupt(frame); // бросает еду, миска остаётся
-        }
         if (pin.isPinned()) {
             pin.unpin();      // за мячом надо уходить с окна
         }
@@ -266,6 +274,15 @@ public class Pet {
         if (item == ball) {
             fetch.begin();
         }
+    }
+
+    // Попал ли клик по предмету, нарисованному в окне щенка
+    private static boolean onItem(JFrame frame, Point click) {
+        Item item = dog.item();
+        Rectangle area = new Rectangle(offset(frame, item, dog.isFacingRight()),
+                frame.getHeight() - item.height, item.width, item.height);
+        area.grow(6, 6); // небольшой запас, чтобы легче было попасть
+        return area.contains(click);
     }
 
     // Щенка оторвали: предмет снова появляется там, где был нарисован
