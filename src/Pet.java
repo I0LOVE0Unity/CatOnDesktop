@@ -36,6 +36,11 @@ public class Pet {
     private static StatusWindow status;      // окошко «Состояние Ланы»
     private static Fetch fetch;              // игра в мяч
     private static int dropFrom = 0;         // спрыгивает: опоры выше этой линии не считаются
+    private static final Commands commands = new Commands(); // голосовые команды
+    private static final ProgramOpener opener = new ProgramOpener();
+    private static ListenWindow listenWindow;
+    private static long nextFoodJump;
+    private static boolean wasAsking; // в прошлый тик ждали ответ про программу
 
     public static void main(String[] args) {
         if (!SingleInstance.acquire()) {
@@ -66,6 +71,7 @@ public class Pet {
                 brain.stop();
                 fetch.interrupt();
                 dropFrom = 0;
+                commands.clear();  // взяли в руки: команда отменяется
                 dragging = true;   // пока держим, гравитация не действует
                 targetX = null;    // прогулку отменяем
                 fallSpeed = 0;
@@ -127,6 +133,184 @@ public class Pet {
         menu.add("Состояние Ланы", status::toggle);
         menu.show();
         startWandering(frame, label);
+        listenWindow = new ListenWindow();
+        VoiceControl.start((text, words) -> obey(text, words, frame), opener::needsName);
+    }
+
+    // Услышала фразу. words = та же фраза без ограничения словаря
+    private static void obey(String text, String words, JFrame frame) {
+        if (opener.needsName() && commands.isListening() && !text.contains("отмена")) {
+            String name = words.replace("лана", "").replace("открой", "").trim();
+            if (!name.isEmpty()) {
+                commands.stopListening();
+                commands.clear();
+                commands.set(Commands.Order.SIT, 20);
+                opener.search(name);
+            }
+            return;
+        }
+        Commands.Order order = commands.parse(text);
+        if (order == null || dragging) {
+            return;
+        }
+        if (order == Commands.Order.YES || order == Commands.Order.NO) {
+            if (opener.isAsking()) {
+                if (order == Commands.Order.YES) opener.yes(); else opener.no();
+            }
+            return;
+        }
+        if (dog.isBusy()) {
+            interrupt(frame); // отрывается от миски
+            fetch.cancelWaiting();
+        }
+        fetch.interrupt();
+        brain.wake();
+        targetX = null;
+        commands.clear();
+        opener.cancel();
+
+        switch (order) {
+            case LISTEN -> commands.set(order, 20);
+            case SIT -> commands.set(order, 20);
+            case LIE -> commands.set(order, 30);
+            case STAY -> commands.set(order, 10);
+            case COME -> commands.set(order, 15);
+            case SLEEP -> brain.sleep();
+            case BARK -> dog.react("bark", 2000);
+            case WALK -> {
+                Rectangle screen = getWorkArea();
+                targetX = screen.x + new Random().nextInt(Math.max(1, screen.width - frame.getWidth()));
+                running = true;
+            }
+            // Сама предмет не достаёт: ждёт, пока он появится на экране
+            case BALL -> commands.set(Commands.Order.WAIT_BALL, 20);
+            case FOOD -> commands.set(Commands.Order.WAIT_FOOD, 20);
+            case OPEN -> {
+                commands.set(Commands.Order.SIT, 20);
+                int at = words.indexOf("открой");
+                String name = at < 0 ? "" : words.substring(at + "открой".length()).trim();
+                if (name.isEmpty()) opener.askName(); else opener.search(name);
+            }
+            default -> { }
+        }
+    }
+
+    // Выполняет команду, вызывается каждый тик
+    private static void followOrder(JFrame frame) {
+        Commands.Order order = commands.current();
+        dog.order = null;
+        if (order == Commands.Order.NONE) {
+            return;
+        }
+        brain.stop(); // пока слушается, не охотится
+        targetX = null;
+        PointerInfo info = MouseInfo.getPointerInfo();
+        Point cursor = info == null ? null : info.getLocation();
+        if (cursor != null && order != Commands.Order.COME) {
+            dog.face(cursor.x > frame.getX() + frame.getWidth() / 2); // смотрит на тебя
+        }
+        switch (order) {
+            case LISTEN -> dog.order = commands.age() < 600 ? "surprise" : "sit";
+            case SIT -> dog.order = "sit";
+            case LIE -> dog.order = "lie";
+            case STAY -> dog.order = "stand";
+            case COME -> come(frame, cursor);
+            case WAIT_BALL -> {
+                dog.order = "sit";
+                if (ball.isVisible()) {
+                    commands.clear();
+                    dog.order = null;
+                    brain.calm();
+                    fetch.begin();
+                }
+            }
+            case WAIT_FOOD -> {
+                if (bowl.isVisible()) goEat(frame); else dog.order = "sit";
+            }
+            default -> { }
+        }
+    }
+
+    // Идёт к миске, которая уже стоит на экране
+    private static void goEat(JFrame frame) {
+        commands.set(Commands.Order.WAIT_FOOD, 15); // пока миска есть, не сдаётся
+        if (inAir || bowl.isDragging()) {
+            return;
+        }
+        Rectangle b = bowl.getBounds();
+        if (b.intersects(frame.getBounds())) {
+            commands.clear();
+            connect(frame, bowl);
+            return;
+        }
+        if (pin.isPinned()) {
+            pin.unpin();
+            updatePinButton();
+        }
+        Rectangle screen = getWorkArea();
+        int x = Math.max(screen.x, Math.min(b.x + b.width / 2 - frame.getWidth() / 2,
+                screen.x + screen.width - frame.getWidth()));
+        int below = b.y + b.height - (frame.getY() + frame.getHeight()); // минус = миска выше
+        long now = System.currentTimeMillis();
+        if (below < -30 && now >= nextFoodJump) {
+            nextFoodJump = now + 1500;
+            jump(frame, new Point(x, b.y + b.height - frame.getHeight()));
+        } else {
+            if (below > 30 && Math.abs(x - frame.getX()) < 40) {
+                dropFrom = frame.getY() + frame.getHeight() + 1;
+            }
+            targetX = x;
+            running = true;
+        }
+    }
+
+    // Окошко слева снизу и восклицательный знак
+    private static void updateListenWindow(JFrame frame) {
+        Commands.Order order = commands.current();
+        boolean noBall = order == Commands.Order.WAIT_BALL && !ball.isVisible();
+        boolean noFood = order == Commands.Order.WAIT_FOOD && !bowl.isVisible();
+        // Лана сама задала вопрос: 20 секунд ждёт ответ без имени
+        boolean asking = opener.needsName() || opener.isAsking();
+        if (asking && !wasAsking) {
+            commands.keepListening();
+        } else if (asking && !commands.isListening()) {
+            opener.cancel(); // не ответили
+        }
+        wasAsking = asking;
+
+        String message = noBall ? "Нет мяча!" : noFood ? "Нет миски!"
+                : opener.status() != null ? opener.status()
+                : commands.isListening() ? "Лана слушает" : null;
+        listenWindow.show(message);
+        listenWindow.mark(noBall || noFood, frame.getBounds());
+    }
+
+    // Бежит к курсору, а добежав, садится
+    private static void come(JFrame frame, Point cursor) {
+        if (cursor == null) {
+            commands.clear();
+            return;
+        }
+        if (pin.isPinned()) {
+            pin.unpin();
+            updatePinButton();
+        }
+        Rectangle screen = getWorkArea();
+        int x = Math.max(screen.x, Math.min(cursor.x - frame.getWidth() / 2,
+                screen.x + screen.width - frame.getWidth()));
+        boolean close = Math.abs(x - frame.getX()) <= 6;
+        // Курсор ниже окна, на котором она стоит: спрыгивает
+        if (!inAir && cursor.y > frame.getY() + frame.getHeight() + 30
+                && Math.abs(x - frame.getX()) < 40) {
+            dropFrom = frame.getY() + frame.getHeight() + 1;
+        }
+        if (close && !inAir) {
+            commands.set(Commands.Order.SIT, 5);
+            dog.order = "sit";
+        } else {
+            targetX = x;
+            running = true;
+        }
     }
 
     private static void startWandering(JFrame frame, JLabel label) {
@@ -137,7 +321,8 @@ public class Pet {
 
         // Раз в 2 секунды решает: прогуляться, прыгнуть на окно или постоять
         new Timer(2000, e -> {
-            if (dragging || inAir || targetX != null || dog.isBusy() || dog.isReacting() || brain.isActive() || fetch.isBusy()) {
+            if (dragging || inAir || targetX != null || dog.isBusy() || dog.isReacting() || brain.isActive() || fetch.isBusy()
+                    || commands.isActive()) {
                 return;
             }
             int dice = random.nextInt(100);
@@ -164,11 +349,15 @@ public class Pet {
                 if (wasBusy) {
                     targetX = null; // мяч отдан: дальше бежать незачем
                 }
-                brain.update(dragging, inAir);
-                if (brain.isActive()) {
-                    targetX = null;
+                if (!commands.isActive()) {
+                    brain.update(dragging, inAir);
+                    if (brain.isActive()) {
+                        targetX = null;
+                    }
                 }
             }
+            followOrder(frame);
+            updateListenWindow(frame);
             updateSpeed(frame);
             int before = frame.getX();
             if (!dragging && !brain.holdsDog()) {
@@ -322,6 +511,7 @@ public class Pet {
             item.fall(findGround(b.x + b.width / 2, b.y + b.height, frame.getHeight()), GRAVITY);
 
             if (!dog.isBusy() && !dragging && !inAir && !brain.holdsDog() && !fetch.isBusy()
+                    && !commands.isActive()
                     && item.getBounds().intersects(frame.getBounds())) {
                 connect(frame, item);
             }

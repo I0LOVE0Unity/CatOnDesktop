@@ -38,6 +38,7 @@ public class DogAnimation {
     public boolean watching = false; // сидит и следит за мячом
 
     public String pose = null; // "hunt", "chase", "swat", "grab", "sleep", "surprise"
+    public String order = null; // поза по команде: "sit", "lie", "stand", "surprise"
     private Item item = null;  // чем щенок занят: миска, мяч или ничем
     private long end = 0;      // когда закончит
 
@@ -141,6 +142,13 @@ public class DogAnimation {
             wanted = jump;
         } else if (walking) {
             wanted = step >= 3 ? run : walk;
+        } else if (order != null) {
+            wanted = switch (order) {
+                case "lie" -> lie;
+                case "stand" -> stand;
+                case "surprise" -> surprise;
+                default -> sit;
+            };
         } else if (watching) {
             wanted = sit;
         } else if (item != null) {

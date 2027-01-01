@@ -94,6 +94,19 @@ public class Brain {
         return random.nextDouble() < 0.15 * eagerness * eagerness;
     }
 
+    // Команда «спать»
+    public void sleep() {
+        stop();
+        wantSleep = 100;
+        go(State.SLEEP, "sleep");
+    }
+
+    // Позвали по имени или дали другую команду: сон проходит
+    public void wake() {
+        wantSleep = Math.min(wantSleep, 40);
+        stop();
+    }
+
     // Навели курсор на спящего щенка
     public void hover() {
         if (state == State.SLEEP) {
